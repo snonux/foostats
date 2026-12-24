@@ -21,4 +21,17 @@ $agg->add($e2);
 my $stats = $agg->{stats}{"web_" . $date};
 is( $stats->{count}{filtered} // 0, 1, 'one filtered request due to excessive rate');
 
+# Adds one event per given time and returns how many of them were filtered.
+# Each case needs its own IP, because the blocklist lasts for the whole process.
+sub filtered_at {
+    my ( $ip, @times ) = @_;
+    my $before = $stats->{count}{filtered};
+    $agg->add( { %$e1, ip_hash => $ip, time => $_ } ) for @times;
+    return $stats->{count}{filtered} - $before;
+}
+
+# The request that starts a new second resets the counter and must itself count.
+is( filtered_at( 'repeats', qw(100000 100001 100001) ), 1, 'duplicate in a new second is filtered' );
+is( filtered_at( 'paced', qw(100002 100003 100004) ), 0, 'one request per second is not filtered' );
+
 done_testing;

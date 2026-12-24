@@ -418,10 +418,12 @@ package Foostats::Filter {
         state $last_time = $time;    # Time with second: 'HH:MM:SS'
         state %count     = ();       # IPs accessing within the same second!
 
+        # A new second starts with empty counters. Don't return here: this request
+        # is the first of its second and must be counted below, or else the next
+        # one from the same IP would be taken for the first and slip through.
         if ($last_time ne $time) {
             $last_time = $time;
             %count     = ();
-            return false;
         }
 
         # IP requested site more than once within the same second!?
