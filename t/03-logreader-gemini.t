@@ -14,11 +14,12 @@ chmod 0600, "$dir/key";
 Foostats::Privacy::load_key("$dir/key");
 
 # Logs one vger/relayd pair per given day and returns the dates of the parsed
-# events. Syslog lines carry no year, so the parser takes it from the file's
-# mtime, set here to mid-year to be safe in any time zone. Each pair gets its own
-# hour, because the parser matches vger and relayd lines by time of day only.
+# events. Syslog lines carry no year, so the parser derives it from the file's
+# mtime. That's noon UTC of $last_written, so that it's never still the day before
+# in the local time zone. Each pair gets its own hour, because the parser matches
+# vger and relayd lines by time of day only.
 sub gemini_dates {
-    my ( $last_processed_date, $year, @days ) = @_;
+    my ( $last_processed_date, $last_written, @days ) = @_;
     my $log  = "$dir/daemon";
     my $hour = 10;
 
@@ -29,7 +30,7 @@ sub gemini_dates {
         print $fh qq{$prefix relayd[1]: relay gemini, session 1 (1 active), 0, 192.0.2.1 -> :1965, done\n};
     }
     close $fh;
-    my $mtime = Time::Piece->strptime( "$year-07-01", '%Y-%m-%d' )->epoch;
+    my $mtime = Time::Piece->strptime( "$last_written 12", '%Y-%m-%d %H' )->epoch;
     utime $mtime, $mtime, $log or die $!;
 
     local $ENV{FOOSTATS_GEMINI_LOGS_GLOB} = $log;
@@ -38,14 +39,28 @@ sub gemini_dates {
     return \@dates;
 }
 
-is_deeply( gemini_dates( 0, 2024, 'Feb 29', 'Mar  1' ),
+is_deeply( gemini_dates( 0, '2024-07-01', 'Feb 29', 'Mar  1' ),
     [ 20240229, 20240301 ], 'leap day and March 1 stay on distinct days' );
 
 # Negative cases: the leap day must not pass for March 1 in the lower bound check,
 # and a year without a leap day must keep its dates.
-is_deeply( gemini_dates( 20240301, 2024, 'Feb 29', 'Mar  1' ),
+is_deeply( gemini_dates( 20240301, '2024-07-01', 'Feb 29', 'Mar  1' ),
     [20240301], 'leap day is older than a March 1 lower bound' );
-is_deeply( gemini_dates( 0, 2023, 'Feb 28', 'Mar  1' ),
+is_deeply( gemini_dates( 0, '2023-07-01', 'Feb 28', 'Mar  1' ),
     [ 20230228, 20230301 ], 'non-leap year keeps its dates' );
+
+# A log spanning New Year has a January mtime, but its December lines belong to
+# the old year.
+is_deeply( gemini_dates( 0, '2026-01-01', 'Dec 31', 'Jan  1' ),
+    [ 20251231, 20260101 ], 'December lines of a log written on into January stay in the old year' );
+is_deeply( gemini_dates( 20260101, '2026-01-01', 'Dec 31', 'Jan  1' ),
+    [20260101], 'old December is older than a January 1 lower bound' );
+
+# Negative cases: December isn't always the old year, and a line appended after
+# midnight, while the log is already being read, isn't a year old.
+is_deeply( gemini_dates( 0, '2025-12-31', 'Dec 30', 'Dec 31' ),
+    [ 20251230, 20251231 ], 'December log written in December keeps its year' );
+is_deeply( gemini_dates( 0, '2025-12-31', 'Dec 31', 'Jan  1' ),
+    [ 20251231, 20260101 ], 'line appended after midnight belongs to the new day' );
 
 done_testing;

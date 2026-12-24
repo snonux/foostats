@@ -188,11 +188,12 @@ package Foostats::Logreader {
 
     # Sub: read_lines
     # - Purpose: Iterate files matching glob by age; invoke $cb for each line.
-    # - Params: $glob (str) file glob; $cb (code) callback ($year, @fields).
+    # - Params: $glob (str) file glob; $cb (code) callback ($mtime, @fields), with
+    #   $mtime (Time::Piece) being the file's last modification in local time.
     # - Return: undef; stops early if callback returns undef for a file.
     sub read_lines ($glob, $cb) {
-        my sub year ($path) {
-            localtime((stat $path)->mtime)->strftime('%Y');
+        my sub mtime ($path) {
+            return scalar localtime((stat $path)->mtime);
         }
 
         my sub open_file ($path) {
@@ -208,14 +209,14 @@ package Foostats::Logreader {
         for my $path (sort { -M $a <=> -M $b } glob $glob) {
             say "Processing $path";
 
-            my $file = open_file $path;
-            my $year = year $file;
+            my $file  = open_file $path;
+            my $mtime = mtime $file;
 
             while (<$file>) {
                 next if contains($_, 'logfile turned over');
 
                 # last == true means: After this file, don't process more
-                $last = true unless defined $cb->($year, split / +/);
+                $last = true unless defined $cb->($mtime, split / +/);
             }
 
             say "Closing $path (last:$last)";
@@ -254,9 +255,33 @@ package Foostats::Logreader {
             };
         }
 
-        read_lines web_logs_glob(), sub ($year, @line) {
+        read_lines web_logs_glob(), sub ($mtime, @line) {
             $cb->(parse_web_line @line);
         };
+    }
+
+    # Sub: parse_syslog_date
+    # - Purpose: Date a syslog line, which carries a month and a day but no year.
+    # - Params: $mtime (Time::Piece) last modification of the line's log file;
+    #   $month (str) abbreviated month name; $day (int) day of the month.
+    # - Return: YYYYMMDD string.
+    # - Notes: A log can span New Year, so its mtime's year isn't valid for all of
+    #   its lines. But no line is newer than the mtime, so each one gets the latest
+    #   year that fits: December in a log last written in January is the old year.
+    #   This holds for logs covering less than a year. One day of tolerance is for
+    #   lines appended after midnight, while the log is already being read. They
+    #   would end up a year in the past otherwise.
+    sub parse_syslog_date ($mtime, $month, $day) {
+        my $latest = $mtime + 24 * 60 * 60;
+
+        # Parse the day together with its year: on its own, strptime assumes 1970,
+        # which isn't a leap year, and silently turns Feb 29 into Mar 1.
+        my sub date_in ($year) {
+            return Time::Piece->strptime("$year $month $day", '%Y %b %d')->strftime('%Y%m%d');
+        }
+
+        my $date = date_in($latest->year);
+        return $date <= $latest->strftime('%Y%m%d') ? $date : date_in($latest->year - 1);
     }
 
     # Sub: parse_gemini_logs
@@ -264,16 +289,7 @@ package Foostats::Logreader {
     # - Params: $last_processed_date (YYYYMMDD int); $cb (code) event consumer.
     # - Return: undef.
     sub parse_gemini_logs ($last_processed_date, $cb) {
-
-        # Syslog dates carry no year. Parse them together with the log file's year:
-        # on its own, strptime assumes 1970, which isn't a leap year, and silently
-        # turns Feb 29 into Mar 1.
-        my sub parse_date ($year, @line) {
-            my $timestr = "$year $line[0] $line[1]";
-            return Time::Piece->strptime($timestr, '%Y %b %d')->strftime('%Y%m%d');
-        }
-
-        my sub parse_vger_line ($year, @line) {
+        my sub parse_vger_line ($mtime, @line) {
             my $full_path = $line[5];
             $full_path =~ s/"//g;
             my ($proto, undef, $host, $uri_path) = split '/', $full_path, 4;
@@ -284,13 +300,13 @@ package Foostats::Logreader {
                 host     => $host,
                 uri_path => "/$uri_path",
                 status   => $line[6],
-                date     => int(parse_date($year, @line)),
+                date     => int(parse_syslog_date($mtime, @line[ 0, 1 ])),
                 time     => $line[2],
             };
         }
 
-        my sub parse_relayd_line ($year, @line) {
-            my $date = int(parse_date($year, @line));
+        my sub parse_relayd_line ($mtime, @line) {
+            my $date = int(parse_syslog_date($mtime, @line[ 0, 1 ]));
 
             my ($ip_hash, $ip_proto) = anonymize_ip $line [12];
             return {
@@ -304,12 +320,12 @@ package Foostats::Logreader {
         # Expect one vger and one relayd log line per event! So collect
         # both events (one from one log line each) and then merge the result hash!
         my ($vger, $relayd);
-        read_lines gemini_logs_glob(), sub ($year, @line) {
+        read_lines gemini_logs_glob(), sub ($mtime, @line) {
             if ($line[4] eq 'vger:') {
-                $vger = parse_vger_line $year, @line;
+                $vger = parse_vger_line $mtime, @line;
             }
             elsif ($line[5] eq 'relay' and startswith($line[6], 'gemini')) {
-                $relayd = parse_relayd_line $year, @line;
+                $relayd = parse_relayd_line $mtime, @line;
                 return undef
                     if $relayd->{date} < $last_processed_date;
             }
