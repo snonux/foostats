@@ -264,9 +264,13 @@ package Foostats::Logreader {
     # - Params: $last_processed_date (YYYYMMDD int); $cb (code) event consumer.
     # - Return: undef.
     sub parse_gemini_logs ($last_processed_date, $cb) {
+
+        # Syslog dates carry no year. Parse them together with the log file's year:
+        # on its own, strptime assumes 1970, which isn't a leap year, and silently
+        # turns Feb 29 into Mar 1.
         my sub parse_date ($year, @line) {
-            my $timestr = "$line[0] $line[1]";
-            return Time::Piece->strptime($timestr, '%b %d')->strftime("$year%m%d");
+            my $timestr = "$year $line[0] $line[1]";
+            return Time::Piece->strptime($timestr, '%Y %b %d')->strftime('%Y%m%d');
         }
 
         my sub parse_vger_line ($year, @line) {
